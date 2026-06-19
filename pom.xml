@@ -94,6 +94,19 @@
             <version>0.12.7</version>
             <scope>runtime</scope>
         </dependency>
+        <!-- ============================================================ -->
+        <!--  Add this dependency to your existing <dependencies> block.   -->
+        <!--  spring-boot-starter-mail is ALREADY in your pom.xml, so no    -->
+        <!--  mail dependency is needed.                                    -->
+        <!-- ============================================================ -->
+
+        <!-- Apache PDFBox 3.x — PDF digital signing (image stamping) -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>3.0.3</version>
+        </dependency>
+
 
         <dependency>
             <groupId>io.jsonwebtoken</groupId>

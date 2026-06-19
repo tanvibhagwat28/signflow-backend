@@ -24,26 +24,23 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * ================================================================
- *  FileStorageService – Disk persistence for uploaded files.
+ *  FileStorageService – disk persistence for all SignFlow files.
  *
- *  Responsibilities:
- *  ─────────────────
- *  • init()          → ensure the storage directory exists.
- *  • store(file)     → write bytes under a UUID filename, return it.
- *  • loadAsResource  → load a stored file for download.
- *  • delete          → physical delete (NOT used by soft delete).
+ *  Layout under file.upload-dir (default ./signflow-uploads):
+ *    <root>/<uuid>.pdf              → uploaded PDFs
+ *    <root>/<uuid>-signed.pdf       → signed PDFs
+ *    <root>/signatures/<uuid>.png   → uploaded signature images
  *
- *  Security:
- *  ─────────
- *  Stored filenames are server-generated UUIDs, and every resolved
- *  path is checked to remain inside the root directory, preventing
- *  path-traversal via crafted filenames.
+ *  All stored names are server-generated UUIDs and every resolved
+ *  path is verified to remain inside <root> (path-traversal guard).
  * ================================================================
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class FileStorageService {
+
+    private static final String SIGNATURE_SUBDIR = "signatures";
 
     private final FileStorageProperties properties;
 
@@ -56,63 +53,95 @@ public class FileStorageService {
                     .toAbsolutePath()
                     .normalize();
             Files.createDirectories(this.rootLocation);
+            Files.createDirectories(this.rootLocation.resolve(SIGNATURE_SUBDIR));
             log.info("File storage initialized at: {}", this.rootLocation);
         } catch (IOException e) {
             throw new FileStorageException("Could not initialize the file storage directory.", e);
         }
     }
 
+    // ── PDF upload (unchanged contract) ────────────────────────
     /**
-     * Stores the uploaded file under a unique UUID-based name.
-     *
-     * @param file the multipart file (already validated as PDF by the caller)
-     * @return the generated stored filename (e.g. "f1c2...e9.pdf")
+     * Stores an uploaded PDF under a UUID name. Returns the stored name.
      */
     public String store(MultipartFile file) {
         String storedFileName = UUID.randomUUID() + ".pdf";
-        Path destination = this.rootLocation.resolve(storedFileName).normalize();
-
-        // Path-traversal guard: destination must live directly under root.
-        if (!destination.getParent().equals(this.rootLocation)) {
-            throw new FileStorageException("Cannot store file outside the storage directory.");
-        }
-
-        try (InputStream inputStream = file.getInputStream()) {
-            Files.copy(inputStream, destination, StandardCopyOption.REPLACE_EXISTING);
-            log.info("Stored file: {} ({} bytes)", storedFileName, file.getSize());
-            return storedFileName;
-        } catch (IOException e) {
-            throw new FileStorageException("Failed to store file on disk.", e);
-        }
+        Path destination = resolveInside(storedFileName);
+        copy(file, destination);
+        log.info("Stored PDF: {} ({} bytes)", storedFileName, file.getSize());
+        return storedFileName;
     }
 
+    // ── Signature image upload ─────────────────────────────────
     /**
-     * Loads a stored file as a Spring Resource for download.
+     * Stores an uploaded PNG signature image under signatures/<uuid>.png.
+     * @return relative stored path, e.g. "signatures/ab12...e9.png"
      */
-    public Resource loadAsResource(String storedFileName) {
-        try {
-            Path filePath = this.rootLocation.resolve(storedFileName).normalize();
-            Resource resource = new UrlResource(filePath.toUri());
+    public String storeSignatureImage(MultipartFile file) {
+        String relative = SIGNATURE_SUBDIR + "/" + UUID.randomUUID() + ".png";
+        Path destination = resolveInside(relative);
+        copy(file, destination);
+        log.info("Stored signature image: {} ({} bytes)", relative, file.getSize());
+        return relative;
+    }
 
+    // ── Signed PDF naming ──────────────────────────────────────
+    /**
+     * Reserves a new stored name for a signed PDF (does not create the file).
+     */
+    public String newSignedPdfName() {
+        return UUID.randomUUID() + "-signed.pdf";
+    }
+
+    // ── Path resolution ────────────────────────────────────────
+    /**
+     * Resolves a stored (possibly sub-folder) name to an absolute path,
+     * guaranteeing the result stays within the storage root.
+     */
+    public Path resolvePath(String relativeName) {
+        return resolveInside(relativeName);
+    }
+
+    // ── Download ───────────────────────────────────────────────
+    public Resource loadAsResource(String relativeName) {
+        try {
+            Path filePath = resolveInside(relativeName);
+            Resource resource = new UrlResource(filePath.toUri());
             if (resource.exists() && resource.isReadable()) {
                 return resource;
             }
-            throw new ResourceNotFoundException("File not found on disk: " + storedFileName);
+            throw new ResourceNotFoundException("File not found on disk: " + relativeName);
         } catch (MalformedURLException e) {
-            throw new FileStorageException("Could not read file: " + storedFileName, e);
+            throw new FileStorageException("Could not read file: " + relativeName, e);
         }
     }
 
-    /**
-     * Physically deletes a stored file. Not invoked by soft delete —
-     * provided for future hard-delete / cleanup flows.
-     */
-    public void delete(String storedFileName) {
+    // ── Physical delete (not used by soft delete) ──────────────
+    public void delete(String relativeName) {
         try {
-            Path filePath = this.rootLocation.resolve(storedFileName).normalize();
-            Files.deleteIfExists(filePath);
+            Files.deleteIfExists(resolveInside(relativeName));
         } catch (IOException e) {
-            log.warn("Could not delete file from disk: {}", storedFileName, e);
+            log.warn("Could not delete file from disk: {}", relativeName, e);
+        }
+    }
+
+    // ── Internals ──────────────────────────────────────────────
+    private Path resolveInside(String relativeName) {
+        Path destination = this.rootLocation.resolve(relativeName).normalize();
+        if (!destination.startsWith(this.rootLocation)) {
+            throw new FileStorageException("Resolved path escapes the storage directory.");
+        }
+        return destination;
+    }
+
+    private void copy(MultipartFile file, Path destination) {
+        try {
+            Files.createDirectories(destination.getParent());
+            try (InputStream in = file.getInputStream()) {
+                Files.copy(in, destination, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new FileStorageException("Failed to store file on disk.", e);
         }
     }
 }

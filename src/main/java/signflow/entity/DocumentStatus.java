@@ -8,7 +8,7 @@ package com.signflow.entity;
 public enum DocumentStatus {
 
     UPLOADED,
-    PENDING_SIGNATURE,
+    PENDING,
     SIGNED,
     EXPIRED,
     DELETED
